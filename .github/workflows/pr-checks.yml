@@ -1,0 +1,44 @@
+name: PR Checks
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+jobs:
+  title:
+    name: Validate PR title (Conventional Commits)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const title = context.payload.pull_request.title;
+            const conventionalPattern = /^(feat|fix|chore|docs|refactor|perf|test|build|ci|style|revert)(\(.+\))?!?: .{1,100}$/;
+            if (!conventionalPattern.test(title)) {
+              core.setFailed(`PR title "${title}" does not follow Conventional Commits. Use: <type>(<scope>): <description>`);
+            }
+
+  size:
+    name: PR size warning
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const { data: pr } = await github.rest.pulls.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: context.payload.pull_request.number,
+            });
+            const lines = pr.additions + pr.deletions;
+            let label = 'size/S';
+            if (lines > 1000) label = 'size/XL';
+            else if (lines > 500) label = 'size/L';
+            else if (lines > 200) label = 'size/M';
+            await github.rest.issues.addLabels({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: pr.number,
+              labels: [label],
+            });

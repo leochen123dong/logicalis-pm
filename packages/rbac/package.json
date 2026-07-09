@@ -1,0 +1,44 @@
+{
+  "name": "@logicalis/rbac",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Logicalis PM — Casbin rbac-with-domains enforcer, policy files and helpers.",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./policies/*": {
+      "types": "./dist/policies/*.d.ts",
+      "import": "./dist/policies/*.js"
+    }
+  },
+  "files": [
+    "dist",
+    "policies",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.test.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "lint": "eslint \"src/**/*.ts\" \"tests/**/*.ts\"",
+    "clean": "rm -rf dist"
+  },
+  "dependencies": {
+    "casbin": "^5.27.0",
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "typescript": "^5.6.3",
+    "vitest": "^2.1.4"
+  },
+  "engines": {
+    "node": ">=20.11.0"
+  }
+}

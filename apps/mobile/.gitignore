@@ -1,0 +1,25 @@
+node_modules/
+.expo/
+.expo-shared/
+dist/
+web-build/
+android/
+ios/
+*.tsbuildinfo
+.env
+.env.local
+.env.*.local
+.DS_Store
+*.log
+coverage/
+.vscode/
+.idea/
+
+# EAS
+secrets/
+
+# Native build artifacts
+*.dSYM/
+*.apk
+*.aab
+*.ipa

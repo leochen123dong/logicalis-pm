@@ -1,0 +1,183 @@
+# Logicalis PM — Casbin RBAC-with-domains policy rules.
+# Format: p, <role>, <domain>, <object>, <action>
+# ----------------------------------------------------------------
+# Domain semantics:
+#   *                       → any tenant / any project (catch-all inside tenant)
+#   <tenant_id>             → only that specific tenant (global scope inside tenant)
+#   project:*               → any project inside the tenant
+#   project:<project_id>    → that specific project
+#
+# All policies below are tenant-internal. Tenant isolation is
+# enforced separately via Postgres RLS + tenant context middleware.
+# ----------------------------------------------------------------
+
+# ----------------------------------------------------------------
+# tenant_admin — full control within the tenant
+# ----------------------------------------------------------------
+p, tenant_admin, *, *, *
+p, tenant_admin, *, solution_template, manage
+
+# ----------------------------------------------------------------
+# auditor — read-only across the tenant, can export audit logs
+# ----------------------------------------------------------------
+p, auditor, *, *, read
+p, auditor, *, audit, read
+p, auditor, *, audit, export
+
+# ----------------------------------------------------------------
+# sales — opportunity / quote pipeline (global within tenant)
+# ----------------------------------------------------------------
+p, sales, *, opportunity, create
+p, sales, *, opportunity, read
+p, sales, *, opportunity, update
+p, sales, *, opportunity, delete
+p, sales, *, customer, create
+p, sales, *, customer, read
+p, sales, *, customer, update
+p, sales, *, contact, create
+p, sales, *, contact, read
+p, sales, *, contact, update
+p, sales, *, quote, create
+p, sales, *, quote, read
+p, sales, *, quote, update
+p, sales, *, contract, read
+p, sales, *, project, read
+p, sales, *, notification, read
+p, sales, *, solution_template, read
+
+# ----------------------------------------------------------------
+# pre_sales — solution design inside projects they belong to
+# ----------------------------------------------------------------
+p, pre_sales, project:*, opportunity, read
+p, pre_sales, project:*, customer, read
+p, pre_sales, project:*, contact, read
+p, pre_sales, project:*, solution, create
+p, pre_sales, project:*, solution, read
+p, pre_sales, project:*, solution, update
+p, pre_sales, project:*, document, create
+p, pre_sales, project:*, document, read
+p, pre_sales, project:*, document, update
+p, pre_sales, project:*, project, read
+p, pre_sales, project:*, asset, read
+p, pre_sales, project:*, notification, read
+p, pre_sales, *, solution_template, read
+p, pre_sales, *, solution_template, write
+
+# ----------------------------------------------------------------
+# pm — project-scoped delivery manager
+# ----------------------------------------------------------------
+p, pm, project:*, project, create
+p, pm, project:*, project, read
+p, pm, project:*, project, update
+p, pm, project:*, phase, create
+p, pm, project:*, phase, read
+p, pm, project:*, phase, update
+p, pm, project:*, phase, delete
+p, pm, project:*, phase, manage
+p, pm, project:*, milestone, create
+p, pm, project:*, milestone, read
+p, pm, project:*, milestone, update
+p, pm, project:*, milestone, complete
+p, pm, project:*, task, create
+p, pm, project:*, task, read
+p, pm, project:*, task, update
+p, pm, project:*, task, assign
+p, pm, project:*, task, delete
+p, pm, project:*, risk, manage
+p, pm, project:*, risk, create
+p, pm, project:*, risk, read
+p, pm, project:*, risk, update
+p, pm, project:*, issue, manage
+p, pm, project:*, issue, create
+p, pm, project:*, issue, read
+p, pm, project:*, issue, update
+p, pm, project:*, document, create
+p, pm, project:*, document, read
+p, pm, project:*, document, update
+p, pm, project:*, document, approve
+p, pm, project:*, document, delete
+p, pm, project:*, change_order, create
+p, pm, project:*, change_order, read
+p, pm, project:*, change_order, update
+p, pm, project:*, asset, read
+p, pm, project:*, asset, create
+p, pm, project:*, ticket, read
+p, pm, project:*, ticket, update
+p, pm, project:*, notification, read
+p, pm, project:*, customer, read
+p, pm, project:*, contract, read
+p, pm, project:*, solution_template, read
+
+# ----------------------------------------------------------------
+# solution_architect — design-phase deliverables
+# ----------------------------------------------------------------
+p, solution_architect, project:*, project, read
+p, solution_architect, project:*, solution, create
+p, solution_architect, project:*, solution, read
+p, solution_architect, project:*, solution, update
+p, solution_architect, project:*, solution, delete
+p, solution_architect, project:*, document, create
+p, solution_architect, project:*, document, read
+p, solution_architect, project:*, document, update
+p, solution_architect, project:*, asset, read
+p, solution_architect, project:*, asset, write
+p, solution_architect, project:*, asset, create
+p, solution_architect, project:*, asset, update
+p, solution_architect, project:*, milestone, read
+p, solution_architect, project:*, milestone, complete
+p, solution_architect, project:*, phase, read
+p, solution_architect, project:*, task, read
+p, solution_architect, project:*, task, update
+p, solution_architect, project:*, notification, read
+p, solution_architect, project:*, solution_template, read
+p, solution_architect, project:*, solution_template, write
+
+# ----------------------------------------------------------------
+# implementer — on-site engineer
+# ----------------------------------------------------------------
+p, implementer, project:*, project, read
+p, implementer, project:*, phase, read
+p, implementer, project:*, milestone, read
+p, implementer, project:*, task, read
+p, implementer, project:*, task, update
+p, implementer, project:*, asset, read
+p, implementer, project:*, asset, write
+p, implementer, project:*, asset, create
+p, implementer, project:*, asset, update
+p, implementer, project:*, document, read
+p, implementer, project:*, document, create
+p, implementer, project:*, issue, read
+p, implementer, project:*, issue, update
+p, implementer, project:*, risk, read
+p, implementer, project:*, notification, read
+
+# ----------------------------------------------------------------
+# after_sales — service delivery & SLA
+# ----------------------------------------------------------------
+p, after_sales, project:*, project, read
+p, after_sales, project:*, ticket, read
+p, after_sales, project:*, ticket, update
+p, after_sales, project:*, ticket, resolve
+p, after_sales, project:*, ticket, assign
+p, after_sales, project:*, ticket, create
+p, after_sales, project:*, asset, read
+p, after_sales, project:*, asset, write
+p, after_sales, project:*, asset, update
+p, after_sales, project:*, sla, read
+p, after_sales, project:*, csat, read
+p, after_sales, project:*, csat, create
+p, after_sales, project:*, contract, read
+p, after_sales, project:*, customer, read
+p, after_sales, project:*, notification, read
+
+# ----------------------------------------------------------------
+# customer — read-only access to their own projects' resources
+# ----------------------------------------------------------------
+# Note: customer isolation (resource.customer_id == user.bound_customer_id)
+# is enforced as an ABAC overlay in src/abac-overlay.ts.
+p, customer, project:*, project, read
+p, customer, project:*, document, read
+p, customer, project:*, ticket, create
+p, customer, project:*, ticket, read
+p, customer, project:*, milestone, read
+p, customer, project:*, notification, read

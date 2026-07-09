@@ -1,0 +1,26 @@
+{
+  "name": "@logicalis/e2e",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "End-to-end Playwright suite for the Logicalis PM platform.",
+  "scripts": {
+    "test": "playwright test",
+    "test:headed": "playwright test --headed",
+    "test:debug": "playwright test --debug",
+    "test:ui": "playwright test --ui",
+    "test:web": "playwright test --project=web",
+    "test:portal": "playwright test --project=portal",
+    "test:smoke": "playwright test specs/01-sales-opportunity.spec.ts specs/03-sales-won-to-g1.spec.ts",
+    "test:full": "playwright test --project=full-journey",
+    "test:ci": "CI=1 playwright test",
+    "codegen": "playwright codegen http://localhost:3000",
+    "codegen:portal": "playwright codegen http://localhost:3001",
+    "report": "playwright show-report",
+    "lint": "eslint . --max-warnings=0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.48.0",
+    "typescript": "^5.6.3"
+  }
+}

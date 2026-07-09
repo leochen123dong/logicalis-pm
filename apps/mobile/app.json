@@ -1,0 +1,88 @@
+{
+  "expo": {
+    "name": "Logicalis 现场",
+    "slug": "logicalis-mobile",
+    "version": "0.1.0",
+    "description": "Logicalis 现场工程师作业 App",
+    "orientation": "portrait",
+    "scheme": "logicalis",
+    "userInterfaceStyle": "automatic",
+    "newArchEnabled": true,
+    "icon": "./assets/icon.png",
+    "splash": {
+      "image": "./assets/splash.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#0050B3"
+    },
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.logicalis.mobile",
+      "buildNumber": "1",
+      "infoPlist": {
+        "NSCameraUsageDescription": "扫描资产标签和拍摄实施现场照片",
+        "NSPhotoLibraryUsageDescription": "选择并上传现场照片",
+        "NSLocationWhenInUseUsageDescription": "记录工程师到场位置",
+        "ITSAppUsesNonExemptEncryption": false
+      },
+      "associatedDomains": ["applinks:logicalis.cn"]
+    },
+    "android": {
+      "package": "com.logicalis.mobile",
+      "versionCode": 1,
+      "permissions": [
+        "CAMERA",
+        "READ_EXTERNAL_STORAGE",
+        "WRITE_EXTERNAL_STORAGE",
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_COARSE_LOCATION",
+        "VIBRATE"
+      ],
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#0050B3"
+      }
+    },
+    "web": {
+      "bundler": "metro",
+      "favicon": "./assets/icon.png"
+    },
+    "plugins": [
+      "expo-router",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "允许 Logicalis 现场使用相机以扫描资产条码和拍摄现场照片"
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "允许 Logicalis 现场访问相册以上传现场照片",
+          "cameraPermission": "允许 Logicalis 现场使用相机以拍摄现场照片"
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationAlwaysAndWhenInUsePermission": "允许 Logicalis 现场使用位置以记录工程师到场位置"
+        }
+      ],
+      [
+        "expo-sqlite",
+        {
+          "enableFTS": true
+        }
+      ],
+      "@clerk/clerk-expo"
+    ],
+    "experiments": {
+      "typedRoutes": true,
+      "tsconfigPaths": true
+    },
+    "extra": {
+      "router": {
+        "origin": false
+      }
+    }
+  }
+}

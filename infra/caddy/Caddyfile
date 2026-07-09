@@ -1,0 +1,49 @@
+# =============================================================================
+# Logicalis PM — Caddy reverse proxy (production-like)
+#
+# Routes:
+#   ${CADDY_DOMAIN}              -> web  (staff dashboard)
+#   ${PORTAL_DOMAIN}             -> portal (customer portal)
+#   api.${CADDY_DOMAIN}          -> api  (NestJS)
+#
+# TLS: handled by Caddy via Let's Encrypt for real domains; for self-hosted
+# single-host pilots use the internal CA placeholder.
+# =============================================================================
+
+{
+    email {$CADDY_EMAIL:info@logicalis.local}
+    admin off
+}
+
+# --- API: all /api/* traffic ---
+api.{$CADDY_DOMAIN} {
+    reverse_proxy api:4000 {
+        header_up Host {host}
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+    encode zstd gzip
+}
+
+# --- Staff web dashboard ---
+{$CADDY_DOMAIN} {
+    reverse_proxy web:3000 {
+        header_up Host {host}
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+    encode zstd gzip
+}
+
+# --- Customer portal ---
+{$PORTAL_DOMAIN} {
+    reverse_proxy portal:3001 {
+        header_up Host {host}
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+    encode zstd gzip
+}

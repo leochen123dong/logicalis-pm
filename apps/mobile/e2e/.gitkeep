@@ -1,0 +1,12 @@
+# Placeholder for Maestro / Detox e2e tests.
+#
+# The mobile app's primary flows to cover:
+#   1. Login (email + Clerk)
+#   2. View assigned tickets (online + offline)
+#   3. Open a ticket detail
+#   4. Add a work log with a photo
+#   5. Resolve a ticket (with customer signature)
+#   6. Scan an asset barcode
+#   7. Force offline, perform writes, bring back online, verify sync
+#
+# See README.md for the planned structure.

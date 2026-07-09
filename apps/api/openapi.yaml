@@ -1,0 +1,2473 @@
+openapi: 3.0.3
+info:
+  title: Logicalis PM API
+  version: 0.1.0
+  description: |
+    Logicalis 项目管理平台 — 从售前商机到售后运维的全生命周期 API。
+    所有 endpoints 需要 Clerk JWT（除 `/health`、`/health/live`、`/health/ready`
+    与 `/webhooks/clerk`）。完整错误响应格式见下方 ErrorResponse。
+  contact:
+    name: Logicalis Engineering
+
+servers:
+  - url: http://localhost:4000/api
+    description: Local development
+  - url: https://api.logicalis.example.com/api
+    description: Production (placeholder)
+
+security:
+  - clerkAuth: []
+
+tags:
+  - name: Health
+    description: 健康检查（无需认证）
+  - name: Auth
+    description: 当前用户与会话
+  - name: Customers
+    description: 客户管理
+  - name: Opportunities
+    description: 商机管理
+  - name: Projects
+    description: 项目管理
+  - name: Phases
+    description: 项目阶段
+  - name: Milestones
+    description: 里程碑（含交接门 G1–G8）
+  - name: Tasks
+    description: 任务
+  - name: Risks
+    description: 风险管理
+  - name: Issues
+    description: 问题管理
+  - name: ChangeOrders
+    description: 变更令审批
+  - name: Documents
+    description: 文档与版本
+  - name: Assets
+    description: 资产/设备台账
+  - name: Tickets
+    description: 售后工单
+  - name: Notifications
+    description: 通知历史与 SSE 实时通道
+  - name: Analytics
+    description: 仪表盘数据
+  - name: Workflows
+    description: 业务流程手动触发
+  - name: Webhooks
+    description: 入站 webhook（Clerk）
+
+paths:
+  # ===========================================================================
+  # 1. Health
+  # ===========================================================================
+  /health:
+    get:
+      tags: [Health]
+      summary: 健康检查（简易）
+      description: |
+        进程存活检查。无需认证。始终返回 200，body 仅包含 `status` 与 `timestamp`，
+        不依赖任何外部依赖。
+      security: []
+      responses:
+        '200':
+          description: 进程正常
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  timestamp: { type: string, format: date-time }
+
+  /health/live:
+    get:
+      tags: [Health]
+      summary: Kubernetes liveness 探针
+      description: |
+        最轻量的存活探针。返回 `{ status: "live" }`。
+      security: []
+      responses:
+        '200':
+          description: 进程存活
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: live }
+
+  /health/ready:
+    get:
+      tags: [Health]
+      summary: Kubernetes readiness 探针
+      description: |
+        检查数据库（PostgreSQL）是否可达。若全部依赖正常返回 `ready`，否则 `degraded`。
+      security: []
+      responses:
+        '200':
+          description: 检查结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, enum: [ready, degraded] }
+                  checks:
+                    type: object
+                    additionalProperties: { type: string }
+                    example:
+                      database: ok
+                  timestamp: { type: string, format: date-time }
+
+  # ===========================================================================
+  # 2. Auth
+  # ===========================================================================
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: 获取当前登录用户
+      description: |
+        由 ClerkGuard 解析 `Authorization: Bearer <jwt>` 并将 Clerk 用户映射到
+        数据库用户。返回 `{ userId, tenantId, internalUserId, roles }`。
+      responses:
+        '200':
+          description: 当前会话用户
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthUser'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: 触发登录回调
+      description: |
+        主要登录流程由 Clerk SDK 在前端完成。该端点存在仅为兼容未来
+        SSO 回调以及测试。可选 body：`{ redirectUrl }`。
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                redirectUrl:
+                  type: string
+                  format: uri
+      responses:
+        '200':
+          description: 回调入口
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  redirectUrl: { type: string }
+
+  # ===========================================================================
+  # 3. Customers
+  # ===========================================================================
+  /customers:
+    get:
+      tags: [Customers]
+      summary: 客户分页列表
+      description: |
+        支持按名称模糊搜索 `q`。软删除（`deletedAt != null`）的客户不会返回。
+        权限：`customer:read`。
+      parameters:
+        - in: query
+          name: q
+          schema: { type: string }
+          description: 名称模糊匹配（不区分大小写）
+        - in: query
+          name: page
+          schema: { type: integer, minimum: 1, default: 1 }
+        - in: query
+          name: pageSize
+          schema: { type: integer, minimum: 1, maximum: 200, default: 20 }
+      responses:
+        '200':
+          description: 分页结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedCustomers'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Customers]
+      summary: 创建客户
+      description: 权限：`customer:create`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCustomerInput'
+      responses:
+        '201':
+          description: 创建成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Customer'
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /customers/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    get:
+      tags: [Customers]
+      summary: 获取单个客户
+      description: 权限：`customer:read`。
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Customer' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Customers]
+      summary: 更新客户
+      description: 权限：`customer:update`。字段全部可选。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateCustomerInput' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Customer' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Customers]
+      summary: 软删除客户
+      description: 设置 `deletedAt` 字段，权限：`customer:delete`。
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean, example: true }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ===========================================================================
+  # 4. Opportunities
+  # ===========================================================================
+  /opportunities:
+    get:
+      tags: [Opportunities]
+      summary: 商机分页列表
+      description: |
+        字段过滤：stage / customerId / q（name 模糊匹配）。权限：`opportunity:read`。
+      parameters:
+        - in: query
+          name: stage
+          schema: { $ref: '#/components/schemas/OpportunityStage' }
+        - in: query
+          name: customerId
+          schema: { type: string, format: uuid }
+        - in: query
+          name: q
+          schema: { type: string }
+        - in: query
+          name: page
+          schema: { type: integer, minimum: 1, default: 1 }
+        - in: query
+          name: pageSize
+          schema: { type: integer, minimum: 1, maximum: 200, default: 20 }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedOpportunities'
+    post:
+      tags: [Opportunities]
+      summary: 创建商机
+      description: 权限：`opportunity:create`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateOpportunityInput' }
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Opportunity' }
+
+  /opportunities/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    get:
+      tags: [Opportunities]
+      summary: 获取单个商机
+      description: |
+        服务端会额外 `include` 关联的 customer 与 quotes。权限：`opportunity:read`。
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OpportunityDetail' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Opportunities]
+      summary: 更新商机
+      description: 注意：阶段推进请使用 `POST /opportunities/{id}/stage`。权限：`opportunity:update`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateOpportunityInput' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Opportunity' }
+
+  /opportunities/{id}/stage:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    post:
+      tags: [Opportunities]
+      summary: 推进商机阶段
+      description: |
+        仅允许合法转换：lead→qualified|lost、qualified→proposal|lost、
+        proposal→negotiation|lost、negotiation→won|lost。
+        转换为 `won` 时会触发 G1 交接工作流（创建 Contract、Project、Phase、Milestone）。
+        权限：`opportunity:update`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [stage]
+              properties:
+                stage:
+                  $ref: '#/components/schemas/OpportunityStage'
+                note:
+                  type: string
+                  maxLength: 2000
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Opportunity' }
+        '400':
+          description: 非法的阶段转换
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  # ===========================================================================
+  # 5. Projects
+  # ===========================================================================
+  /projects:
+    get:
+      tags: [Projects]
+      summary: 项目分页列表
+      description: |
+        通常由 G1 工作流自动创建，但 PM 也可以手工创建。权限：`project:read`。
+      parameters:
+        - in: query
+          name: status
+          schema: { $ref: '#/components/schemas/ProjectStatus' }
+        - in: query
+          name: customerId
+          schema: { type: string, format: uuid }
+        - in: query
+          name: pmUserId
+          schema: { type: string, format: uuid }
+        - in: query
+          name: page
+          schema: { type: integer, minimum: 1, default: 1 }
+        - in: query
+          name: pageSize
+          schema: { type: integer, minimum: 1, maximum: 200, default: 20 }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedProjects'
+    post:
+      tags: [Projects]
+      summary: 创建项目
+      description: 权限：`project:create`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateProjectInput' }
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Project' }
+
+  /projects/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    get:
+      tags: [Projects]
+      summary: 获取单个项目
+      description: 权限：`project:read`。
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Project' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Projects]
+      summary: 更新项目
+      description: 字段全部可选。权限：`project:update`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateProjectInput' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Project' }
+
+  /projects/{id}/status:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    post:
+      tags: [Projects]
+      summary: 切换项目状态
+      description: |
+        用于推进项目生命周期阶段。权限：`project:update`。
+        注意：状态机限制（如只能 initiating→designing）由服务端校验。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status:
+                  $ref: '#/components/schemas/ProjectStatus'
+                note:
+                  type: string
+                  maxLength: 2000
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Project' }
+        '400':
+          description: 非法的状态转换
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  # ===========================================================================
+  # 6. Phases
+  # ===========================================================================
+  /phases:
+    get:
+      tags: [Phases]
+      summary: 列出某项目的所有阶段
+      description: 必传 `projectId`。权限：`phase:read`。
+      parameters:
+        - in: query
+          name: projectId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: 阶段数组（不分页）
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Phase' }
+    post:
+      tags: [Phases]
+      summary: 创建阶段
+      description: 权限：`phase:create`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreatePhaseInput' }
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Phase' }
+
+  /phases/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    get:
+      tags: [Phases]
+      summary: 获取单个阶段
+      description: 权限：`phase:read`。
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Phase' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Phases]
+      summary: 更新阶段
+      description: 权限：`phase:update`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdatePhaseInput' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Phase' }
+
+  # ===========================================================================
+  # 7. Milestones
+  # ===========================================================================
+  /milestones:
+    get:
+      tags: [Milestones]
+      summary: 列出指定项目的里程碑
+      description: 必传 `projectId`。权限：`milestone:read`。
+      parameters:
+        - in: query
+          name: projectId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: 里程碑数组
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Milestone' }
+    post:
+      tags: [Milestones]
+      summary: 创建里程碑
+      description: |
+        可附带 requiredArtifacts 占位列表。每个 artifact 自动生成
+        Document 占位行（待 PM 上传+审批）。权限：`milestone:create`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateMilestoneInput' }
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Milestone' }
+
+  /milestones/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    get:
+      tags: [Milestones]
+      summary: 获取单个里程碑
+      description: 权限：`milestone:read`。
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Milestone' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Milestones]
+      summary: 更新里程碑
+      description: |
+        不能修改 `projectId` / `phaseId`。权限：`milestone:update`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateMilestoneInput' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Milestone' }
+
+  /milestones/{id}/complete:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    post:
+      tags: [Milestones]
+      summary: 标记里程碑完成
+      description: |
+        服务端会校验所有 requiredArtifacts 是否已 approved。
+        权限：`milestone:complete`。
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                note:
+                  type: string
+                  maxLength: 2000
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Milestone' }
+        '400':
+          description: 仍有必交 artifact 未完成
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  # ===========================================================================
+  # 8. Tasks
+  # ===========================================================================
+  /tasks:
+    get:
+      tags: [Tasks]
+      summary: 任务分页列表
+      description: 权限：`task:read`。
+      parameters:
+        - in: query
+          name: projectId
+          schema: { type: string, format: uuid }
+        - in: query
+          name: milestoneId
+          schema: { type: string, format: uuid }
+        - in: query
+          name: assigneeUserId
+          schema: { type: string, format: uuid }
+        - in: query
+          name: status
+          schema: { $ref: '#/components/schemas/TaskStatus' }
+        - in: query
+          name: page
+          schema: { type: integer, minimum: 1, default: 1 }
+        - in: query
+          name: pageSize
+          schema: { type: integer, minimum: 1, maximum: 200, default: 20 }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedTasks'
+    post:
+      tags: [Tasks]
+      summary: 创建任务
+      description: 权限：`task:create`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateTaskInput' }
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Task' }
+
+  /tasks/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    get:
+      tags: [Tasks]
+      summary: 获取单个任务
+      description: 权限：`task:read`。
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Task' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Tasks]
+      summary: 更新任务
+      description: 不能修改 `projectId`。权限：`task:update`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateTaskInput' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Task' }
+
+  # ===========================================================================
+  # 9. Risks
+  # ===========================================================================
+  /risks:
+    get:
+      tags: [Risks]
+      summary: 项目风险分页列表
+      description: 必传 `projectId`。权限：`risk:read`。
+      parameters:
+        - in: query
+          name: projectId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: query
+          name: page
+          schema: { type: integer, minimum: 1, default: 1 }
+        - in: query
+          name: pageSize
+          schema: { type: integer, minimum: 1, maximum: 200, default: 20 }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedRisks'
+    post:
+      tags: [Risks]
+      summary: 创建风险登记
+      description: |
+        `probability` / `impact` 范围 1–5，相乘得到风险分数。
+        权限：`risk:create`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateRiskInput' }
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Risk' }
+
+  /risks/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    get:
+      tags: [Risks]
+      summary: 获取单个风险
+      description: 权限：`risk:read`。
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Risk' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Risks]
+      summary: 更新风险
+      description: 不能修改 `projectId`。权限：`risk:update`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateRiskInput' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Risk' }
+
+  # ===========================================================================
+  # 10. Issues
+  # ===========================================================================
+  /issues:
+    get:
+      tags: [Issues]
+      summary: 项目问题分页列表
+      description: 必传 `projectId`。权限：`issue:read`。
+      parameters:
+        - in: query
+          name: projectId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: query
+          name: page
+          schema: { type: integer, minimum: 1, default: 1 }
+        - in: query
+          name: pageSize
+          schema: { type: integer, minimum: 1, maximum: 200, default: 20 }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedIssues'
+    post:
+      tags: [Issues]
+      summary: 创建问题
+      description: 权限：`issue:create`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateIssueInput' }
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Issue' }
+
+  /issues/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    get:
+      tags: [Issues]
+      summary: 获取单个问题
+      description: 权限：`issue:read`。
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Issue' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Issues]
+      summary: 更新问题
+      description: 不能修改 `projectId`。权限：`issue:update`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateIssueInput' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Issue' }
+
+  # ===========================================================================
+  # 11. Change Orders
+  # ===========================================================================
+  /change-orders:
+    get:
+      tags: [ChangeOrders]
+      summary: 项目变更令分页列表
+      description: 必传 `projectId`。权限：`change_order:read`。
+      parameters:
+        - in: query
+          name: projectId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: query
+          name: page
+          schema: { type: integer, minimum: 1, default: 1 }
+        - in: query
+          name: pageSize
+          schema: { type: integer, minimum: 1, maximum: 200, default: 20 }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedChangeOrders'
+    post:
+      tags: [ChangeOrders]
+      summary: 起草变更令
+      description: 权限：`change_order:create`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateChangeOrderInput' }
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChangeOrder' }
+
+  /change-orders/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    get:
+      tags: [ChangeOrders]
+      summary: 获取单个变更令
+      description: 权限：`change_order:read`。
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChangeOrder' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [ChangeOrders]
+      summary: 更新变更令
+      description: 不能修改 `projectId`。仅 draft 状态可编辑。权限：`change_order:update`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateChangeOrderInput' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChangeOrder' }
+
+  /change-orders/{id}/decision:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    post:
+      tags: [ChangeOrders]
+      summary: 审批 / 驳回变更令
+      description: 权限：`change_order:approve`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision:
+                  type: string
+                  enum: [approve, reject]
+                note:
+                  type: string
+                  maxLength: 2000
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChangeOrder' }
+        '400':
+          description: 当前状态不允许审批
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  # ===========================================================================
+  # 12. Documents
+  # ===========================================================================
+  /documents:
+    get:
+      tags: [Documents]
+      summary: 文档列表
+      description: |
+        可按 `projectId` 与/或 `milestoneId` 过滤。权限：`document:read`。
+      parameters:
+        - in: query
+          name: projectId
+          schema: { type: string, format: uuid }
+        - in: query
+          name: milestoneId
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: 文档数组
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Document' }
+    post:
+      tags: [Documents]
+      summary: 注册已上传的文档
+      description: |
+        前端必须先用 `POST /documents/presign` 拿到对象存储的上传 URL，
+        上传完成后用本端点写入元数据。`storageKey` 与 `sha256` 由前端传回。
+        权限：`document:create`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateDocumentInput' }
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Document' }
+
+  /documents/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    get:
+      tags: [Documents]
+      summary: 获取单个文档
+      description: 权限：`document:read`。
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Document' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /documents/presign:
+    post:
+      tags: [Documents]
+      summary: 获取对象存储预签名 URL
+      description: |
+        返回 MinIO/S3 的 PUT URL，客户端可直接上传文件，无需将文件流过 API。
+        权限：`document:create`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [filename]
+              properties:
+                filename:
+                  type: string
+                  minLength: 1
+                  maxLength: 300
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  uploadUrl:
+                    type: string
+                    format: uri
+                    description: 预签名 PUT URL
+                  storageKey:
+                    type: string
+                    description: 上传时使用的对象键
+
+  /documents/{id}/decision:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    post:
+      tags: [Documents]
+      summary: 审批 / 驳回文档
+      description: |
+        决策会作为 DocumentApproval 记录保存。approved 文档会使
+        其所属的 milestone artifact 计数 +1。权限：`document:approve`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision:
+                  type: string
+                  enum: [approve, reject]
+                note:
+                  type: string
+                  maxLength: 2000
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Document' }
+
+  # ===========================================================================
+  # 13. Assets
+  # ===========================================================================
+  /assets:
+    get:
+      tags: [Assets]
+      summary: 资产台账分页列表
+      description: 权限：`asset:read`。
+      parameters:
+        - in: query
+          name: page
+          schema: { type: integer, minimum: 1, default: 1 }
+        - in: query
+          name: pageSize
+          schema: { type: integer, minimum: 1, maximum: 200, default: 20 }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedAssets'
+    post:
+      tags: [Assets]
+      summary: 登记资产
+      description: 权限：`asset:create`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateAssetInput' }
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Asset' }
+
+  /assets/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    get:
+      tags: [Assets]
+      summary: 获取单个资产
+      description: 权限：`asset:read`。
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Asset' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Assets]
+      summary: 更新资产
+      description: 字段全部可选。权限：`asset:update`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateAssetInput' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Asset' }
+
+  # ===========================================================================
+  # 14. Tickets
+  # ===========================================================================
+  /tickets:
+    get:
+      tags: [Tickets]
+      summary: 工单分页列表
+      description: |
+        默认按 `createdAt desc` 排序。权限：`ticket:read`。
+      parameters:
+        - in: query
+          name: page
+          schema: { type: integer, minimum: 1, default: 1 }
+        - in: query
+          name: pageSize
+          schema: { type: integer, minimum: 1, maximum: 200, default: 20 }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedTickets'
+    post:
+      tags: [Tickets]
+      summary: 创建工单
+      description: |
+        当前用户自动记录为 `createdByUserId`，SLA 计时从这一刻开始。
+        权限：`ticket:create`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateTicketInput' }
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Ticket' }
+
+  /tickets/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    get:
+      tags: [Tickets]
+      summary: 获取单个工单
+      description: 权限：`ticket:read`。
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Ticket' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Tickets]
+      summary: 更新工单元数据
+      description: |
+        如需切换工单状态，请使用 `POST /tickets/{id}/transition`。
+        权限：`ticket:update`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateTicketInput' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Ticket' }
+
+  /tickets/{id}/transition:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    post:
+      tags: [Tickets]
+      summary: 状态机推进
+      description: |
+        推送工单状态流转并写入一条 TicketEvent 审计记录。
+        权限：`ticket:update`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status:
+                  $ref: '#/components/schemas/TicketStatus'
+                noteMd:
+                  type: string
+                  maxLength: 2000
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Ticket' }
+        '400':
+          description: 非法的状态转换
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  # ===========================================================================
+  # 15. Notifications
+  # ===========================================================================
+  /notifications:
+    get:
+      tags: [Notifications]
+      summary: 当前用户的通知历史
+      description: |
+        列出通过 SSE / Feishu / 邮件 / 站内已发送给当前用户的所有通知。
+        实时流请使用 `/notifications/sse`。权限：`notification:read`。
+      parameters:
+        - in: query
+          name: page
+          schema: { type: integer, minimum: 1, default: 1 }
+        - in: query
+          name: pageSize
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedNotifications'
+
+  /notifications/sse:
+    get:
+      tags: [Notifications]
+      summary: SSE 实时通知流
+      description: |
+        长连接（text/event-stream）。每条消息结构：
+        ```
+        id: <uuid>
+        event: <eventType>
+        data: <json-or-string>
+        ```
+        服务端通过 Redis pub/sub 桥接进程内事件。鉴权同其他端点。
+        **不在 OpenAPI 中声明**（保留兼容，未来可能降级为 WebSocket）。
+      responses:
+        '200':
+          description: SSE 流
+          content:
+            text/event-stream:
+              schema:
+                type: string
+
+  /notifications/{id}/read:
+    parameters:
+      - $ref: '#/components/parameters/ResourceId'
+    post:
+      tags: [Notifications]
+      summary: 标记通知已读
+      description: 权限：`notification:update`。
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Notification' }
+
+  # ===========================================================================
+  # 16. Analytics
+  # ===========================================================================
+  /analytics/dashboard:
+    get:
+      tags: [Analytics]
+      summary: 仪表盘汇总
+      description: |
+        按商机分组 / 项目状态 / 工单严重度 / 临近里程碑聚合数据。
+        权限：`opportunity:read`。
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardSummary'
+
+  /analytics/funnel:
+    get:
+      tags: [Analytics]
+      summary: 商机漏斗
+      description: |
+        返回每个 OpportunityStage 的商机数，用于看板的柱状/漏斗视图。
+        权限：`opportunity:read`。
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    stage: { $ref: '#/components/schemas/OpportunityStage' }
+                    count: { type: integer }
+
+  # ===========================================================================
+  # 17. Workflows
+  # ===========================================================================
+  /workflows/g1-handoff:
+    post:
+      tags: [Workflows]
+      summary: 手动触发 G1 交接工作流
+      description: |
+        通常由商机推进至 `won` 时自动触发。本端点用于运维补单 / 重放。
+        会按 lifecycle 模板创建 Contract、Project、Phases、Milestone G1。
+        权限：`project:create`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [opportunityId]
+              properties:
+                opportunityId: { type: string, format: uuid }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                description: 工作流执行结果（结构由 workflow 决定）
+
+  /workflows/g1-handoff/opportunity/{opportunityId}:
+    parameters:
+      - in: path
+        name: opportunityId
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Workflows]
+      summary: 通过路径参数触发 G1 交接
+      description: 同 `/workflows/g1-handoff` 的 body 版本，opportunityId 直接走路径。
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+
+  # ===========================================================================
+  # 18. Webhooks (inbound)
+  # ===========================================================================
+  /webhooks/clerk:
+    post:
+      tags: [Webhooks]
+      summary: Clerk 出站 webhook 接收端
+      description: |
+        **公开端点**，无 Clerk JWT。使用 Svix 签名头（`svix-id`、`svix-timestamp`、`svix-signature`）
+        验证请求完整性。失败时返回 `{ ok: false }`，但 HTTP 仍为 200 以避免 Clerk 重试风暴。
+      security: []
+      parameters:
+        - in: header
+          name: svix-id
+          schema: { type: string }
+          required: true
+        - in: header
+          name: svix-timestamp
+          schema: { type: string }
+          required: true
+        - in: header
+          name: svix-signature
+          schema: { type: string }
+          required: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [type, data]
+              properties:
+                type:
+                  type: string
+                  description: Clerk 事件类型，如 `user.created`、`organization.created`
+                data:
+                  type: object
+                  additionalProperties: true
+      responses:
+        '200':
+          description: 处理结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+
+components:
+  securitySchemes:
+    clerkAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    ResourceId:
+      in: path
+      name: id
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: 资源 UUID
+
+  responses:
+    Unauthorized:
+      description: 缺少 / 无效的 Clerk JWT
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Forbidden:
+      description: 当前用户缺少所需权限
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFound:
+      description: 资源不存在或已跨租户隔离
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    ValidationError:
+      description: 请求体校验失败（Zod Error）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+  schemas:
+    # -----------------------------------------------------------------------
+    # Enums
+    # -----------------------------------------------------------------------
+    OpportunityStage:
+      type: string
+      enum: [lead, qualified, proposal, negotiation, won, lost]
+    ProjectStatus:
+      type: string
+      enum:
+        - initiating
+        - designing
+        - procuring
+        - implementing
+        - testing
+        - accepted
+        - on_hold
+        - cancelled
+    ProjectHealth:
+      type: string
+      enum: [on_track, at_risk, off_track]
+    PhaseStatus:
+      type: string
+      enum: [pending, in_progress, completed, skipped]
+    MilestoneStatus:
+      type: string
+      enum: [pending, in_progress, completed, blocked, waived]
+    Gate:
+      type: string
+      enum: [G1, G2, G3, G4, G5, G6, G7, G8, NONE]
+    TaskStatus:
+      type: string
+      enum: [todo, in_progress, blocked, review, done, cancelled]
+    TaskPriority:
+      type: string
+      enum: [low, normal, high, urgent]
+    RiskSeverity:
+      type: string
+      enum: [low, medium, high, critical]
+    RiskStatus:
+      type: string
+      enum: [open, mitigating, closed, accepted]
+    IssueSeverity:
+      type: string
+      enum: [low, medium, high, critical]
+    IssueStatus:
+      type: string
+      enum: [open, investigating, fixing, resolved, closed]
+    ChangeOrderStatus:
+      type: string
+      enum: [draft, submitted, approved, rejected, implemented]
+      description: 来自 `@logicalis/db` 的 `ChangeOrderStatus` 枚举
+    DocumentStatus:
+      type: string
+      enum: [draft, in_review, approved, archived, rejected]
+      description: 来自 `@logicalis/db` 的 `DocumentStatus` 枚举
+    DocumentScanStatus:
+      type: string
+      enum: [pending_scan, clean, infected, pending_approval, approved, rejected]
+      description: |
+        DocumentsController DTO 中使用的扫描/审批流转状态字符串。
+        与 `DocumentStatus` 枚举不同，更接近上传流水线的真实生命周期。
+    AssetStatus:
+      type: string
+      enum: [ordered, received, in_stock, installed, retired]
+    TicketStatus:
+      type: string
+      enum:
+        - new
+        - triaged
+        - in_progress
+        - pending_customer
+        - resolved
+        - closed
+        - reopened
+    TicketSeverity:
+      type: string
+      enum: [P1, P2, P3, P4]
+    TicketSource:
+      type: string
+      enum: [email, phone, portal, feishu, monitor, api]
+    NotificationChannel:
+      type: string
+      enum: [sse, feishu, dingtalk, email, in_app]
+    NotificationStatus:
+      type: string
+      enum: [pending, sent, failed, read]
+
+    # -----------------------------------------------------------------------
+    # Common
+    # -----------------------------------------------------------------------
+    ErrorResponse:
+      type: object
+      required: [statusCode, error, message]
+      properties:
+        statusCode: { type: integer, example: 422 }
+        error: { type: string, example: UNPROCESSABLE_ENTITY }
+        message:
+          oneOf:
+            - type: string
+            - type: array
+              items: { type: string }
+        details:
+          type: object
+          description: ZodError 校验细节（422 时提供）
+          additionalProperties: true
+        requestId:
+          type: string
+          description: 与上游 trace id 对齐
+        timestamp:
+          type: string
+          format: date-time
+
+    AuthUser:
+      type: object
+      required: [userId, tenantId, internalUserId, roles]
+      properties:
+        userId: { type: string, description: Clerk user id }
+        tenantId: { type: string, format: uuid }
+        internalUserId: { type: string, format: uuid, description: 数据库 User.id }
+        roles:
+          type: array
+          items:
+            type: object
+            properties:
+              role: { type: string }
+              projectId:
+                oneOf:
+                  - type: string
+                    format: uuid
+                  - type: string
+                    enum: [null]
+
+    # -----------------------------------------------------------------------
+    # Customer
+    # -----------------------------------------------------------------------
+    Customer:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        tenantId: { type: string, format: uuid }
+        name: { type: string }
+        slug: { type: string, nullable: true }
+        industry: { type: string, nullable: true }
+        size:
+          type: string
+          enum: [sme, mid_market, enterprise, global]
+          nullable: true
+        region: { type: string, nullable: true }
+        ownerUserId: { type: string, format: uuid, nullable: true }
+        attributes:
+          type: object
+          additionalProperties: true
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        deletedAt: { type: string, format: date-time, nullable: true }
+
+    CreateCustomerInput:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 200 }
+        industry: { type: string, maxLength: 80 }
+        taxId: { type: string, maxLength: 40 }
+        website: { type: string, format: uri }
+        notes: { type: string, maxLength: 2000 }
+        attributes:
+          type: object
+          additionalProperties: true
+
+    UpdateCustomerInput:
+      allOf:
+        - $ref: '#/components/schemas/CreateCustomerInput'
+      description: 全部字段可选
+    PaginatedCustomers:
+      allOf:
+        - $ref: '#/components/schemas/Paginated'
+        - type: object
+          properties:
+            data:
+              type: array
+              items: { $ref: '#/components/schemas/Customer' }
+
+    # -----------------------------------------------------------------------
+    # Opportunity
+    # -----------------------------------------------------------------------
+    Opportunity:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        tenantId: { type: string, format: uuid }
+        customerId: { type: string, format: uuid }
+        name: { type: string }
+        stage: { $ref: '#/components/schemas/OpportunityStage' }
+        amountCents:
+          type: integer
+          format: int64
+          description: 以分为单位的金额
+        currency: { type: string, example: CNY }
+        expectedCloseDate: { type: string, format: date, nullable: true }
+        ownerUserId: { type: string, format: uuid, nullable: true }
+        source: { type: string, nullable: true }
+        lostReason: { type: string, nullable: true }
+        customFields:
+          type: object
+          additionalProperties: true
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        deletedAt: { type: string, format: date-time, nullable: true }
+
+    OpportunityDetail:
+      allOf:
+        - $ref: '#/components/schemas/Opportunity'
+        - type: object
+          properties:
+            customer: { $ref: '#/components/schemas/Customer' }
+            quotes:
+              type: array
+              items: { $ref: '#/components/schemas/Quote' }
+
+    CreateOpportunityInput:
+      type: object
+      required: [customerId, name]
+      properties:
+        customerId: { type: string, format: uuid }
+        name: { type: string, minLength: 1, maxLength: 200 }
+        stage:
+          $ref: '#/components/schemas/OpportunityStage'
+          default: lead
+        amountCents: { type: integer, minimum: 0, default: 0 }
+        currency: { type: string, minLength: 3, maxLength: 3, default: CNY }
+        expectedCloseDate: { type: string, format: date }
+        ownerUserId: { type: string, format: uuid }
+        description: { type: string, maxLength: 5000 }
+        customFields:
+          type: object
+          additionalProperties: true
+    UpdateOpportunityInput:
+      allOf:
+        - $ref: '#/components/schemas/CreateOpportunityInput'
+      description: 全部字段可选
+    PaginatedOpportunities:
+      allOf:
+        - $ref: '#/components/schemas/Paginated'
+        - type: object
+          properties:
+            data:
+              type: array
+              items: { $ref: '#/components/schemas/Opportunity' }
+
+    # -----------------------------------------------------------------------
+    # Quote (returned nested under Opportunity)
+    # -----------------------------------------------------------------------
+    Quote:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        tenantId: { type: string, format: uuid }
+        opportunityId: { type: string, format: uuid }
+        version: { type: integer }
+        status:
+          type: string
+          enum: [draft, pending_approval, sent, accepted, rejected, expired]
+        validUntil: { type: string, format: date, nullable: true }
+        totalCents: { type: integer, format: int64 }
+        currency: { type: string }
+        createdByUserId: { type: string, format: uuid }
+        approvedByUserId: { type: string, format: uuid, nullable: true }
+        approvedAt: { type: string, format: date-time, nullable: true }
+        notes: { type: string, nullable: true }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    # -----------------------------------------------------------------------
+    # Project
+    # -----------------------------------------------------------------------
+    Project:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        tenantId: { type: string, format: uuid }
+        customerId: { type: string, format: uuid }
+        contractId: { type: string, format: uuid, nullable: true }
+        code: { type: string, description: 项目编号，租户内唯一 }
+        name: { type: string }
+        pmUserId: { type: string, format: uuid, nullable: true }
+        status: { $ref: '#/components/schemas/ProjectStatus' }
+        health: { $ref: '#/components/schemas/ProjectHealth' }
+        plannedStart: { type: string, format: date, nullable: true }
+        plannedEnd: { type: string, format: date, nullable: true }
+        actualStart: { type: string, format: date, nullable: true }
+        actualEnd: { type: string, format: date, nullable: true }
+        budgetCents: { type: integer, format: int64 }
+        currency: { type: string }
+        metadata:
+          type: object
+          additionalProperties: true
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        deletedAt: { type: string, format: date-time, nullable: true }
+
+    CreateProjectInput:
+      type: object
+      required: [customerId, code, name]
+      properties:
+        customerId: { type: string, format: uuid }
+        contractId: { type: string, format: uuid }
+        code: { type: string, minLength: 1, maxLength: 50 }
+        name: { type: string, minLength: 1, maxLength: 200 }
+        pmUserId: { type: string, format: uuid }
+        status:
+          $ref: '#/components/schemas/ProjectStatus'
+          default: initiating
+        health:
+          $ref: '#/components/schemas/ProjectHealth'
+          default: on_track
+        plannedStartDate: { type: string, format: date }
+        plannedEndDate: { type: string, format: date }
+        description: { type: string, maxLength: 5000 }
+    UpdateProjectInput:
+      allOf:
+        - $ref: '#/components/schemas/CreateProjectInput'
+      description: 全部字段可选
+    PaginatedProjects:
+      allOf:
+        - $ref: '#/components/schemas/Paginated'
+        - type: object
+          properties:
+            data:
+              type: array
+              items: { $ref: '#/components/schemas/Project' }
+
+    # -----------------------------------------------------------------------
+    # Phase
+    # -----------------------------------------------------------------------
+    Phase:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        projectId: { type: string, format: uuid }
+        templateCode: { type: string, nullable: true }
+        name: { type: string }
+        order: { type: integer }
+        plannedStart: { type: string, format: date, nullable: true }
+        plannedEnd: { type: string, format: date, nullable: true }
+        actualStart: { type: string, format: date, nullable: true }
+        actualEnd: { type: string, format: date, nullable: true }
+        status: { $ref: '#/components/schemas/PhaseStatus' }
+        metadata:
+          type: object
+          additionalProperties: true
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    CreatePhaseInput:
+      type: object
+      required: [projectId, templateCode, name, order]
+      properties:
+        projectId: { type: string, format: uuid }
+        templateCode: { type: string, minLength: 1, maxLength: 40 }
+        name: { type: string, minLength: 1, maxLength: 200 }
+        order: { type: integer, minimum: 1 }
+        status:
+          $ref: '#/components/schemas/PhaseStatus'
+          default: pending
+        plannedStartDate: { type: string, format: date }
+        plannedEndDate: { type: string, format: date }
+    UpdatePhaseInput:
+      type: object
+      description: projectId 不能修改；其他字段可选
+      properties:
+        templateCode: { type: string }
+        name: { type: string }
+        order: { type: integer }
+        status: { $ref: '#/components/schemas/PhaseStatus' }
+        plannedStartDate: { type: string, format: date }
+        plannedEndDate: { type: string, format: date }
+
+    # -----------------------------------------------------------------------
+    # Milestone
+    # -----------------------------------------------------------------------
+    Milestone:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        tenantId: { type: string, format: uuid }
+        projectId: { type: string, format: uuid }
+        phaseId: { type: string, format: uuid, nullable: true }
+        name: { type: string }
+        description: { type: string, nullable: true }
+        dueDate: { type: string, format: date, nullable: true }
+        completedAt: { type: string, format: date-time, nullable: true }
+        gate: { $ref: '#/components/schemas/Gate' }
+        requiredArtifacts:
+          type: array
+          items:
+            type: object
+            properties:
+              templateCode: { type: string }
+              name: { type: string }
+              ownerRole: { type: string }
+        status: { $ref: '#/components/schemas/MilestoneStatus' }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    CreateMilestoneInput:
+      type: object
+      required: [projectId, phaseId, name]
+      properties:
+        projectId: { type: string, format: uuid }
+        phaseId: { type: string, format: uuid }
+        name: { type: string, minLength: 1, maxLength: 200 }
+        gate:
+          $ref: '#/components/schemas/Gate'
+          default: NONE
+        status:
+          $ref: '#/components/schemas/MilestoneStatus'
+          default: pending
+        dueDate: { type: string, format: date }
+        description: { type: string, maxLength: 5000 }
+        requiredArtifacts:
+          type: array
+          items:
+            type: object
+            required: [templateCode, name, ownerRole]
+            properties:
+              templateCode: { type: string }
+              name: { type: string }
+              ownerRole: { type: string }
+    UpdateMilestoneInput:
+      type: object
+      description: projectId / phaseId 不能修改；其他字段可选
+      properties:
+        name: { type: string }
+        gate: { $ref: '#/components/schemas/Gate' }
+        status: { $ref: '#/components/schemas/MilestoneStatus' }
+        dueDate: { type: string, format: date }
+        description: { type: string }
+        requiredArtifacts:
+          type: array
+          items:
+            type: object
+            properties:
+              templateCode: { type: string }
+              name: { type: string }
+              ownerRole: { type: string }
+
+    # -----------------------------------------------------------------------
+    # Task
+    # -----------------------------------------------------------------------
+    Task:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        tenantId: { type: string, format: uuid }
+        projectId: { type: string, format: uuid }
+        milestoneId: { type: string, format: uuid, nullable: true }
+        parentTaskId: { type: string, format: uuid, nullable: true }
+        assigneeUserId: { type: string, format: uuid, nullable: true }
+        title: { type: string }
+        descriptionMd: { type: string, nullable: true }
+        status: { $ref: '#/components/schemas/TaskStatus' }
+        priority: { $ref: '#/components/schemas/TaskPriority' }
+        estimateHours: { type: number, format: float, nullable: true }
+        actualHours: { type: number, format: float, nullable: true }
+        dueDate: { type: string, format: date, nullable: true }
+        labels:
+          type: array
+          items: { type: string }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    CreateTaskInput:
+      type: object
+      required: [projectId, title]
+      properties:
+        projectId: { type: string, format: uuid }
+        milestoneId: { type: string, format: uuid }
+        parentTaskId: { type: string, format: uuid }
+        title: { type: string, minLength: 1, maxLength: 200 }
+        descriptionMd: { type: string, maxLength: 5000 }
+        status:
+          $ref: '#/components/schemas/TaskStatus'
+          default: todo
+        priority:
+          $ref: '#/components/schemas/TaskPriority'
+          default: normal
+        assigneeUserId: { type: string, format: uuid }
+        dueDate: { type: string, format: date }
+        estimateHours: { type: number, minimum: 0 }
+    UpdateTaskInput:
+      type: object
+      description: projectId 不能修改；其他字段可选
+      properties:
+        milestoneId: { type: string, format: uuid }
+        parentTaskId: { type: string, format: uuid }
+        title: { type: string }
+        descriptionMd: { type: string }
+        status: { $ref: '#/components/schemas/TaskStatus' }
+        priority: { $ref: '#/components/schemas/TaskPriority' }
+        assigneeUserId: { type: string, format: uuid }
+        dueDate: { type: string, format: date }
+        estimateHours: { type: number }
+    PaginatedTasks:
+      allOf:
+        - $ref: '#/components/schemas/Paginated'
+        - type: object
+          properties:
+            data:
+              type: array
+              items: { $ref: '#/components/schemas/Task' }
+
+    # -----------------------------------------------------------------------
+    # Risk
+    # -----------------------------------------------------------------------
+    Risk:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        tenantId: { type: string, format: uuid }
+        projectId: { type: string, format: uuid }
+        title: { type: string }
+        description: { type: string, nullable: true }
+        category: { type: string, nullable: true }
+        probability: { type: integer, minimum: 1, maximum: 5 }
+        impact: { type: integer, minimum: 1, maximum: 5 }
+        mitigationMd: { type: string, nullable: true }
+        ownerUserId: { type: string, format: uuid, nullable: true }
+        status: { $ref: '#/components/schemas/RiskStatus' }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    CreateRiskInput:
+      type: object
+      required: [projectId, title]
+      properties:
+        projectId: { type: string, format: uuid }
+        title: { type: string, minLength: 1, maxLength: 200 }
+        description: { type: string, maxLength: 5000 }
+        severity:
+          $ref: '#/components/schemas/RiskSeverity'
+          default: medium
+        probability: { type: integer, minimum: 1, maximum: 5, default: 3 }
+        impact: { type: integer, minimum: 1, maximum: 5, default: 3 }
+        ownerUserId: { type: string, format: uuid }
+        mitigation: { type: string, maxLength: 5000 }
+        status:
+          $ref: '#/components/schemas/RiskStatus'
+          default: open
+    UpdateRiskInput:
+      type: object
+      description: projectId 不能修改；其他字段可选
+      properties:
+        title: { type: string }
+        description: { type: string }
+        severity: { $ref: '#/components/schemas/RiskSeverity' }
+        probability: { type: integer, minimum: 1, maximum: 5 }
+        impact: { type: integer, minimum: 1, maximum: 5 }
+        ownerUserId: { type: string, format: uuid }
+        mitigation: { type: string }
+        status: { $ref: '#/components/schemas/RiskStatus' }
+    PaginatedRisks:
+      allOf:
+        - $ref: '#/components/schemas/Paginated'
+        - type: object
+          properties:
+            data:
+              type: array
+              items: { $ref: '#/components/schemas/Risk' }
+
+    # -----------------------------------------------------------------------
+    # Issue
+    # -----------------------------------------------------------------------
+    Issue:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        tenantId: { type: string, format: uuid }
+        projectId: { type: string, format: uuid }
+        riskId: { type: string, format: uuid, nullable: true }
+        title: { type: string }
+        description: { type: string, nullable: true }
+        severity: { $ref: '#/components/schemas/IssueSeverity' }
+        reporterUserId: { type: string, format: uuid, nullable: true }
+        assigneeUserId: { type: string, format: uuid, nullable: true }
+        status: { $ref: '#/components/schemas/IssueStatus' }
+        resolution: { type: string, nullable: true }
+        rootCauseMd: { type: string, nullable: true }
+        openedAt: { type: string, format: date-time }
+        resolvedAt: { type: string, format: date-time, nullable: true }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    CreateIssueInput:
+      type: object
+      required: [projectId, title]
+      properties:
+        projectId: { type: string, format: uuid }
+        title: { type: string, minLength: 1, maxLength: 200 }
+        description: { type: string, maxLength: 5000 }
+        severity:
+          $ref: '#/components/schemas/IssueSeverity'
+          default: medium
+        reporterUserId: { type: string, format: uuid }
+        assigneeUserId: { type: string, format: uuid }
+        status:
+          $ref: '#/components/schemas/IssueStatus'
+          default: open
+        resolution: { type: string, maxLength: 5000 }
+    UpdateIssueInput:
+      type: object
+      description: projectId 不能修改；其他字段可选
+      properties:
+        title: { type: string }
+        description: { type: string }
+        severity: { $ref: '#/components/schemas/IssueSeverity' }
+        reporterUserId: { type: string, format: uuid }
+        assigneeUserId: { type: string, format: uuid }
+        status: { $ref: '#/components/schemas/IssueStatus' }
+        resolution: { type: string }
+    PaginatedIssues:
+      allOf:
+        - $ref: '#/components/schemas/Paginated'
+        - type: object
+          properties:
+            data:
+              type: array
+              items: { $ref: '#/components/schemas/Issue' }
+
+    # -----------------------------------------------------------------------
+    # ChangeOrder
+    # -----------------------------------------------------------------------
+    ChangeOrder:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        tenantId: { type: string, format: uuid }
+        projectId: { type: string, format: uuid }
+        reason: { type: string }
+        description: { type: string, nullable: true }
+        costImpactCents: { type: integer, format: int64 }
+        scheduleImpactDays: { type: integer }
+        status: { $ref: '#/components/schemas/ChangeOrderStatus' }
+        requestedByUserId: { type: string, format: uuid }
+        approverUserId: { type: string, format: uuid, nullable: true }
+        approvedAt: { type: string, format: date-time, nullable: true }
+        decisionNotes: { type: string, nullable: true }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    CreateChangeOrderInput:
+      type: object
+      required: [projectId, reason]
+      properties:
+        projectId: { type: string, format: uuid }
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: |
+            DTO 接受 `title` 但 schema 中的列名为 `reason`。
+            服务层会在保存时把 `title` 复制到 `reason`。
+        reason:
+          type: string
+          description: 数据库列名
+        description: { type: string, maxLength: 5000 }
+        scheduleImpactDays: { type: integer, default: 0 }
+        costImpactCents: { type: integer, default: 0 }
+        impact:
+          type: string
+          enum: [low, medium, high]
+          default: low
+        requestedByUserId: { type: string, format: uuid }
+    UpdateChangeOrderInput:
+      type: object
+      description: projectId 不能修改；其他字段可选
+      properties:
+        title: { type: string }
+        reason: { type: string }
+        description: { type: string }
+        scheduleImpactDays: { type: integer }
+        costImpactCents: { type: integer }
+        impact:
+          type: string
+          enum: [low, medium, high]
+        requestedByUserId: { type: string, format: uuid }
+    PaginatedChangeOrders:
+      allOf:
+        - $ref: '#/components/schemas/Paginated'
+        - type: object
+          properties:
+            data:
+              type: array
+              items: { $ref: '#/components/schemas/ChangeOrder' }
+
+    # -----------------------------------------------------------------------
+    # Document
+    # -----------------------------------------------------------------------
+    Document:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        tenantId: { type: string, format: uuid }
+        projectId: { type: string, format: uuid, nullable: true }
+        milestoneId: { type: string, format: uuid, nullable: true }
+        templateCode: { type: string, nullable: true }
+        name: { type: string }
+        version: { type: integer }
+        status: { $ref: '#/components/schemas/DocumentStatus' }
+        ownerUserId: { type: string, format: uuid, nullable: true }
+        storageKey: { type: string, nullable: true }
+        sha256: { type: string, nullable: true }
+        sizeBytes: { type: integer, format: int64, nullable: true }
+        mimeType: { type: string, nullable: true }
+        parentDocumentId: { type: string, format: uuid, nullable: true }
+        metadata:
+          type: object
+          additionalProperties: true
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        deletedAt: { type: string, format: date-time, nullable: true }
+
+    CreateDocumentInput:
+      type: object
+      required: [projectId, templateCode, name, mimeType, size, storageKey, sha256]
+      properties:
+        projectId: { type: string, format: uuid }
+        milestoneId: { type: string, format: uuid }
+        templateCode: { type: string, minLength: 1, maxLength: 80 }
+        version: { type: integer, minimum: 1, default: 1 }
+        parentDocId: { type: string, format: uuid }
+        name: { type: string, minLength: 1, maxLength: 300 }
+        mimeType: { type: string, minLength: 1, maxLength: 120 }
+        size: { type: integer, minimum: 0 }
+        storageKey: { type: string, minLength: 1 }
+        sha256:
+          type: string
+          minLength: 64
+          maxLength: 64
+          description: 十六进制 SHA-256
+        metadata:
+          type: object
+          additionalProperties: true
+
+    # -----------------------------------------------------------------------
+    # Asset
+    # -----------------------------------------------------------------------
+    Asset:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        tenantId: { type: string, format: uuid }
+        projectId: { type: string, format: uuid, nullable: true }
+        customerId: { type: string, format: uuid, nullable: true }
+        vendor: { type: string }
+        model: { type: string }
+        serialNumber: { type: string, description: 租户内唯一 }
+        macAddress: { type: string, nullable: true }
+        assetTag: { type: string, nullable: true }
+        siteCode: { type: string, nullable: true }
+        firmwareVersion: { type: string, nullable: true }
+        installDate: { type: string, format: date, nullable: true }
+        warrantyEnd: { type: string, format: date, nullable: true }
+        status: { $ref: '#/components/schemas/AssetStatus' }
+        metadata:
+          type: object
+          additionalProperties: true
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    CreateAssetInput:
+      type: object
+      properties:
+        projectId: { type: string, format: uuid }
+        customerId: { type: string, format: uuid }
+        vendor: { type: string, maxLength: 80 }
+        model: { type: string, maxLength: 120 }
+        serialNumber: { type: string, maxLength: 120 }
+        macAddress: { type: string, maxLength: 40 }
+        site: { type: string, maxLength: 200 }
+        firmware: { type: string, maxLength: 80 }
+        warrantyEnd: { type: string, format: date }
+        metadata:
+          type: object
+          additionalProperties: true
+    UpdateAssetInput:
+      allOf:
+        - $ref: '#/components/schemas/CreateAssetInput'
+      description: 全部字段可选
+    PaginatedAssets:
+      allOf:
+        - $ref: '#/components/schemas/Paginated'
+        - type: object
+          properties:
+            data:
+              type: array
+              items: { $ref: '#/components/schemas/Asset' }
+
+    # -----------------------------------------------------------------------
+    # Ticket
+    # -----------------------------------------------------------------------
+    Ticket:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        tenantId: { type: string, format: uuid }
+        customerId: { type: string, format: uuid }
+        contractId: { type: string, format: uuid, nullable: true }
+        assetId: { type: string, format: uuid, nullable: true }
+        code: { type: string, description: 租户内唯一 }
+        subject: { type: string }
+        descriptionMd: { type: string, nullable: true }
+        severity: { $ref: '#/components/schemas/TicketSeverity' }
+        status: { $ref: '#/components/schemas/TicketStatus' }
+        source: { $ref: '#/components/schemas/TicketSource' }
+        createdByUserId: { type: string, format: uuid }
+        assignedToUserId: { type: string, format: uuid, nullable: true }
+        slaPolicyId: { type: string, format: uuid, nullable: true }
+        tags:
+          type: array
+          items: { type: string }
+        openedAt: { type: string, format: date-time }
+        firstResponseAt: { type: string, format: date-time, nullable: true }
+        resolvedAt: { type: string, format: date-time, nullable: true }
+        closedAt: { type: string, format: date-time, nullable: true }
+        metadata:
+          type: object
+          additionalProperties: true
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        deletedAt: { type: string, format: date-time, nullable: true }
+
+    CreateTicketInput:
+      type: object
+      required: [customerId, subject, descriptionMd]
+      properties:
+        customerId: { type: string, format: uuid }
+        contractId: { type: string, format: uuid }
+        assetId: { type: string, format: uuid }
+        subject: { type: string, minLength: 1, maxLength: 200 }
+        descriptionMd: { type: string, minLength: 1, maxLength: 10000 }
+        severity:
+          $ref: '#/components/schemas/TicketSeverity'
+          default: P3
+        source:
+          $ref: '#/components/schemas/TicketSource'
+          default: portal
+    UpdateTicketInput:
+      type: object
+      properties:
+        subject: { type: string }
+        descriptionMd: { type: string }
+        severity: { $ref: '#/components/schemas/TicketSeverity' }
+        assignedToUserId: { type: string, format: uuid }
+        status: { $ref: '#/components/schemas/TicketStatus' }
+    PaginatedTickets:
+      allOf:
+        - $ref: '#/components/schemas/Paginated'
+        - type: object
+          properties:
+            data:
+              type: array
+              items: { $ref: '#/components/schemas/Ticket' }
+
+    # -----------------------------------------------------------------------
+    # Notification
+    # -----------------------------------------------------------------------
+    Notification:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        tenantId: { type: string, format: uuid }
+        userId: { type: string, format: uuid }
+        channel: { $ref: '#/components/schemas/NotificationChannel' }
+        eventType: { type: string }
+        payload:
+          type: object
+          additionalProperties: true
+        status: { $ref: '#/components/schemas/NotificationStatus' }
+        sentAt: { type: string, format: date-time, nullable: true }
+        readAt: { type: string, format: date-time, nullable: true }
+        createdAt: { type: string, format: date-time }
+
+    PaginatedNotifications:
+      allOf:
+        - $ref: '#/components/schemas/Paginated'
+        - type: object
+          properties:
+            data:
+              type: array
+              items: { $ref: '#/components/schemas/Notification' }
+
+    # -----------------------------------------------------------------------
+    # Analytics
+    # -----------------------------------------------------------------------
+    DashboardSummary:
+      type: object
+      properties:
+        opportunities:
+          type: object
+          properties:
+            byStage:
+              type: array
+              items:
+                type: object
+                properties:
+                  stage: { $ref: '#/components/schemas/OpportunityStage' }
+                  _count: { type: object }
+                  _sum:
+                    type: object
+                    properties:
+                      amountCents: { type: integer, format: int64, nullable: true }
+        projects:
+          type: object
+          properties:
+            byStatus:
+              type: array
+              items:
+                type: object
+                properties:
+                  status: { $ref: '#/components/schemas/ProjectStatus' }
+                  _count: { type: object }
+        tickets:
+          type: object
+          properties:
+            openBySeverity:
+              type: array
+              items:
+                type: object
+                properties:
+                  severity: { $ref: '#/components/schemas/TicketSeverity' }
+                  _count: { type: object }
+        milestones:
+          type: object
+          properties:
+            atRisk: { type: integer, description: 7 天内到期的未完成里程碑数量 }
+        generatedAt: { type: string, format: date-time }
+
+    # -----------------------------------------------------------------------
+    # Pagination envelope
+    # -----------------------------------------------------------------------
+    Paginated:
+      type: object
+      required: [data, total, page, pageSize]
+      properties:
+        data:
+          type: array
+          items: {}
+        total: { type: integer }
+        page: { type: integer }
+        pageSize: { type: integer }

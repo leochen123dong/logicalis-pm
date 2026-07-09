@@ -1,0 +1,33 @@
+packages:
+  - "apps/*"
+  - "packages/*"
+
+allowBuilds:
+  "@clerk/shared": true
+  "@nestjs/core": true
+  "@prisma/client": true
+  "@prisma/engines": true
+  browser-tabs-lock: true
+  bufferutil: true
+  core-js: true
+  esbuild: true
+  msgpackr-extract: true
+  prisma: true
+  sharp: true
+  unrs-resolver: true
+  utf-8-validate: true
+
+onlyBuiltDependencies:
+  - "@prisma/client"
+  - "@prisma/engines"
+  - "prisma"
+  - "@nestjs/core"
+  - "esbuild"
+  - "sharp"
+  - "bufferutil"
+  - "utf-8-validate"
+  - "core-js"
+  - "msgpackr-extract"
+  - "unrs-resolver"
+  - "browser-tabs-lock"
+  - "@clerk/shared"

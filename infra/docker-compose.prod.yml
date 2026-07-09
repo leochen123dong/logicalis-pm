@@ -1,0 +1,312 @@
+# =============================================================================
+# Logicalis PM — Production-like compose file
+#
+# Profiles:
+#   default (implicit) — NOT used; we explicitly opt-in to either 'infra' or
+#                        'apps' below by tagging each service accordingly.
+#   infra              — Postgres / Redis / MinIO / MailHog / OnlyOffice /
+#                        ClamAV. Use this when you want only the data plane up.
+#   apps               — Everything: infra + api + web + portal + caddy.
+#                        Production deploy target.
+#
+# Usage:
+#   # Infrastructure only (DBs, queues, storage) — for a DBA-managed env.
+#   docker compose -f infra/docker-compose.prod.yml --profile infra up -d
+#
+#   # Full stack (recommended for self-hosted single-host prod):
+#   docker compose -f infra/docker-compose.prod.yml --profile apps up -d
+#
+# Notes:
+#   - Reads config from .env.prod (sibling of repo root or `./infra/.env.prod`).
+#   - Restart policies: unless-stopped everywhere except init containers.
+#   - All persistent state lives in named volumes, not bind mounts.
+#   - Public exposure is via Caddy reverse-proxy only (80/443).
+# =============================================================================
+
+name: logicalis-pm-prod
+
+x-app-common: &app-common
+  restart: unless-stopped
+  networks:
+    - logicalis-pm-net
+  env_file:
+    - .env.prod
+
+networks:
+  logicalis-pm-net:
+    name: logicalis-pm-prod-net
+    driver: bridge
+
+volumes:
+  postgres-data:
+  redis-data:
+  minio-data:
+  onlyoffice-data:
+  onlyoffice-log:
+  clamav-data:
+  caddy-data:
+  caddy-config:
+
+services:
+  # ---------------------------------------------------------------------------
+  # Profile: infra — support services only (no app images)
+  # ---------------------------------------------------------------------------
+  postgres:
+    profiles: ["infra", "apps"]
+    image: postgres:16-alpine
+    container_name: logicalis-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD required}
+      POSTGRES_DB: ${POSTGRES_DB:-logicalis_pm}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    networks:
+      - logicalis-pm-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB:-logicalis_pm}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    profiles: ["infra", "apps"]
+    image: redis:7-alpine
+    container_name: logicalis-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "${REDIS_MAXMEMORY:-512mb}", "--maxmemory-policy", "allkeys-lru", "--requirepass", "${REDIS_PASSWORD:?REDIS_PASSWORD required}"]
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis-data:/data
+    networks:
+      - logicalis-pm-net
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  minio:
+    profiles: ["infra", "apps"]
+    image: minio/minio:latest
+    container_name: logicalis-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?MINIO_ROOT_USER required}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD required}
+    ports:
+      - "127.0.0.1:${MINIO_PORT:-9000}:9000"
+      - "127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - minio-data:/data
+    networks:
+      - logicalis-pm-net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  minio-init:
+    profiles: ["infra", "apps"]
+    image: minio/mc:latest
+    container_name: logicalis-minio-init
+    depends_on:
+      minio:
+        condition: service_healthy
+    networks:
+      - logicalis-pm-net
+    entrypoint: >
+      /bin/sh -c "
+      mc alias set local http://minio:9000 ${MINIO_ROOT_USER} ${MINIO_ROOT_PASSWORD} &&
+      mc mb --ignore-existing local/${MINIO_BUCKET:-logicalis-pm} &&
+      mc anonymous set none local/${MINIO_BUCKET:-logicalis-pm} &&
+      echo 'MinIO bucket ready'
+      "
+    restart: "no"
+
+  mailhog:
+    profiles: ["infra", "apps"]
+    image: mailhog/mailhog:latest
+    container_name: logicalis-mailhog
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${MAILHOG_SMTP_PORT:-1025}:1025"
+      - "127.0.0.1:${MAILHOG_WEB_PORT:-8025}:8025"
+    networks:
+      - logicalis-pm-net
+
+  onlyoffice:
+    profiles: ["infra", "apps"]
+    image: onlyoffice/documentserver:8.2
+    container_name: logicalis-onlyoffice
+    restart: unless-stopped
+    environment:
+      JWT_ENABLED: "true"
+      JWT_SECRET: ${ONLYOFFICE_JWT_SECRET:?ONLYOFFICE_JWT_SECRET required}
+      JWT_HEADER: "Authorization"
+    ports:
+      - "127.0.0.1:${ONLYOFFICE_PORT:-8080}:80"
+    volumes:
+      - onlyoffice-data:/var/www/onlyoffice
+      - onlyoffice-log:/var/log/onlyoffice
+    networks:
+      - logicalis-pm-net
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://localhost/healthcheck"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  clamav:
+    profiles: ["infra", "apps"]
+    image: clamav/clamav:latest
+    container_name: logicalis-clamav
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${CLAMAV_PORT:-3310}:3310"
+    volumes:
+      - clamav-data:/var/lib/clamav
+    networks:
+      - logicalis-pm-net
+    healthcheck:
+      test: ["CMD", "clamdcheck.sh"]
+      interval: 60s
+      timeout: 30s
+      retries: 10
+      start_period: 600s
+
+  # ---------------------------------------------------------------------------
+  # Profile: apps — application services + reverse proxy
+  # ---------------------------------------------------------------------------
+  api:
+    <<: *app-common
+    profiles: ["apps"]
+    build:
+      context: ..
+      dockerfile: apps/api/Dockerfile
+      args:
+        BUILDKIT_INLINE_CACHE: 1
+    image: ghcr.io/logicalis/pm-api:latest
+    container_name: logicalis-api
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    expose:
+      - "4000"
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_APP_USER:-logicalis_app}:${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD required}@postgres:5432/${POSTGRES_DB:-logicalis_pm}?schema=public
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
+      NODE_ENV: production
+      API_PORT: 4000
+      API_BASE_URL: ${API_BASE_URL:-http://api:4000}
+      WEB_BASE_URL: ${WEB_BASE_URL:-http://web:3000}
+      PORTAL_BASE_URL: ${PORTAL_BASE_URL:-http://portal:3001}
+      MINIO_ENDPOINT: minio
+      MINIO_PORT: 9000
+      CLAMAV_HOST: clamav
+      ONLYOFFICE_URL: ${ONLYOFFICE_URL:-http://onlyoffice:80}
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 768M
+        reservations:
+          cpus: "0.25"
+          memory: 256M
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:4000/api/health/live"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  web:
+    <<: *app-common
+    profiles: ["apps"]
+    build:
+      context: ..
+      dockerfile: apps/web/Dockerfile
+    image: ghcr.io/logicalis/pm-web:latest
+    container_name: logicalis-web
+    depends_on:
+      - api
+    expose:
+      - "3000"
+    environment:
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://api:4000}
+      NODE_ENV: production
+      PORT: 3000
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  portal:
+    <<: *app-common
+    profiles: ["apps"]
+    build:
+      context: ..
+      dockerfile: apps/portal/Dockerfile
+    image: ghcr.io/logicalis/pm-portal:latest
+    container_name: logicalis-portal
+    depends_on:
+      - api
+    expose:
+      - "3001"
+    environment:
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://api:4000}
+      NODE_ENV: production
+      PORT: 3001
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3001/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  caddy:
+    profiles: ["apps"]
+    image: caddy:2-alpine
+    container_name: logicalis-caddy
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+      portal:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy-data:/data
+      - caddy-config:/config
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./caddy/certs:/certs:ro
+    networks:
+      - logicalis-pm-net
